@@ -99,5 +99,6 @@ export type RadarEvent =
   | { type: "understanding"; data: Understanding }
   | { type: "page"; url: string; label: string; status: PageStatus; found?: number }
   | { type: "sources"; data: SourceReport[] }
+  | { type: "partial"; data: Opportunity[] } // items from one page, before final ranking
   | { type: "results"; data: Opportunity[]; dropped: number }
   | { type: "error"; message: string };

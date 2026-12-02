@@ -80,6 +80,15 @@ All sources live in [`config/sources.ts`](config/sources.ts). Each entry looks l
 To remove a source, delete its line. To add one, add a line and run `npm run test:sources` to check
 that Fetch returns useful text. The Sources panel in the UI updates automatically.
 
+## Student features
+
+- **Early matches**: cards appear as each page is read, before the final ranking.
+- **My list**: bookmark any card and track it as Saved, Applied, Interviewing, Selected or Rejected.
+  Stored in the browser's localStorage, so no account is needed (and it stays on that device).
+- **Calendar reminder**: the calendar button downloads an `.ics` event on the deadline, with
+  reminders 3 days and 1 day before. Works with Google Calendar, Apple Calendar and Outlook.
+- **WhatsApp share**: share one opportunity, the current results, or your list.
+
 ## AI providers and fallback
 
 Every AI step (understand, triage, extract) goes through `generateJSON()` in `lib/llm.ts`:
@@ -90,6 +99,9 @@ Every AI step (understand, triage, extract) goes through `generateJSON()` in `li
 - If a model is overloaded (HTTP 5xx), rate limited, or returns bad JSON, the next model is tried.
   Overloaded models are skipped for 2 minutes. A rejected key skips the rest of that provider.
 - To use only one provider, set `LLM_PROVIDERS=openrouter` or `LLM_PROVIDERS=gemini`.
+- The OpenRouter defaults are **free** models (`:free`), with one cheap paid model last. Free
+  models have daily request limits (check openrouter.ai for the current numbers; buying a small
+  amount of credits raises them). One search uses about 10-15 AI calls.
 
 ## Notes and limits
 

@@ -6,13 +6,19 @@ import type { SearchResult } from "./tinyfish";
 const MODES: Mode[] = ["Online", "In-person", "Hybrid", "Remote", "Unknown"];
 
 /**
- * Some providers' JSON mode only allows a top-level object, so a model may wrap the
- * array we asked for, e.g. {"items": [...]}. Accept a bare array or the first array value.
+ * Prompts ask for {"items": [...]}, but models vary: some return a bare array, some a
+ * different wrapper key, and some (in JSON-object mode) a single item object.
+ * `itemKey` is a field every real item has ("title" or "url"), used to spot a lone item.
  */
-function asArray(raw: unknown): unknown[] {
+function asArray(raw: unknown, itemKey: string): unknown[] {
   if (Array.isArray(raw)) return raw;
-  if (raw && typeof raw === "object") {
-    for (const v of Object.values(raw as Record<string, unknown>)) if (Array.isArray(v)) return v;
+  if (!raw || typeof raw !== "object") return [];
+  const obj = raw as Record<string, unknown>;
+  if (Array.isArray(obj.items)) return obj.items;
+  if (itemKey in obj) return [obj]; // a single item, not wrapped
+  // Any other wrapper: the first array whose elements are objects (not e.g. keyword_matches).
+  for (const v of Object.values(obj)) {
+    if (Array.isArray(v) && v.length > 0 && v.every((x) => x && typeof x === "object" && !Array.isArray(x))) return v;
   }
   return [];
 }
@@ -79,9 +85,9 @@ Pick the 8 most promising URLs that look like a SPECIFIC opportunity page (one i
 competition, scholarship, fellowship or open-source program) or a LIVE listing page of open opportunities.
 Reject listicles ("top 10", "best", "how to", "tips"), news recaps, blog posts, winners/results pages,
 and anything clearly past its date.
-Return JSON: [{ "url": "<exact url from the list>", "reason": "<short reason>" }] (at most 8).`;
+Return a JSON object: { "items": [{ "url": "<exact url from the list>", "reason": "<short reason>" }] } (at most 8 items).`;
   const raw = await generateJSON<unknown>(prompt);
-  const arr = asArray(raw);
+  const arr = asArray(raw, "url");
   const allowed = new Set(results.map((r) => r.url));
   return arr
     .map((x) => ({ url: str((x as { url?: unknown })?.url), reason: str((x as { reason?: unknown })?.reason) }))
@@ -112,8 +118,9 @@ Student level: ${understanding.level}; location preference: ${understanding.loca
 
 Extract ONLY real, specific opportunities that are currently open or upcoming as of today. Ignore ads,
 navigation, and expired items. If the page only shows past dates or the program is between cycles,
-return an empty array. NEVER invent or guess deadlines. Return a JSON array, max 10 items:
-[{ "title": string, "organization": string,
+return { "items": [] }. NEVER invent or guess deadlines. A listing page can hold many items; a page about
+one opportunity holds one item. Return a JSON object with an "items" array (max 10 items), even for one item:
+{ "items": [{ "title": string, "organization": string,
    "type": one of ${JSON.stringify(OPP_TYPES)},
    "mode": one of ${JSON.stringify(MODES)},
    "location": string,
@@ -125,14 +132,14 @@ return an empty array. NEVER invent or guess deadlines. Return a JSON array, max
    "evidence": short quote from the page showing the deadline or open status,
    "keyword_matches": [which student keywords it matches],
    "fit_score": integer 1-10 based on keywords, skills, level and location,
-   "why_it_fits": one sentence written directly to the student (use "you") }]
+   "why_it_fits": one sentence written directly to the student (use "you") }] }
 
 PAGE TEXT:
 """
 ${text.slice(0, 20000)}
 """`;
   const raw = await generateJSON<unknown>(prompt);
-  const arr = asArray(raw);
+  const arr = asArray(raw, "title");
   return arr
     .slice(0, 10)
     .map((x) => normalizeOpportunity(x as Record<string, unknown>, pageUrl, sourceName, keywords))

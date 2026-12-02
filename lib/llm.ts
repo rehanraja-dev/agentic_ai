@@ -9,8 +9,8 @@ type Provider = "openrouter" | "gemini";
 const GEMINI_DEFAULT_MODEL = "gemini-3.8-flash";
 const GEMINI_DEFAULT_FALLBACKS = "gemini-3.7-flash,gemini-3.5-flash-lite";
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const OPENROUTER_DEFAULT_MODEL = "anthropic/claude-haiku-5.5";
-const OPENROUTER_DEFAULT_FALLBACKS = "deepseek/deepseek-v4.1-flash,qwen/qwen3.8-flash";
+const OPENROUTER_DEFAULT_MODEL = "baidu/ernie-5.5-flash-preview:free";
+const OPENROUTER_DEFAULT_FALLBACKS = "nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free,anthropic/claude-haiku-5.5";
 const OPENROUTER_TIMEOUT_MS = 90_000;
 
 /** Max 4 LLM calls in flight, across providers. */
@@ -159,12 +159,21 @@ export async function generateJSON<T>(prompt: string): Promise<T> {
 
   const errors: ServiceError[] = [];
   const badKey = new Set<Provider>();
-  for (const { provider, model } of order) {
+  const isBusy = (tag: string) => (busyUntil.get(tag) ?? 0) > Date.now();
+  for (const [idx, { provider, model }] of order.entries()) {
     if (badKey.has(provider)) continue;
     const tag = `${provider}:${model}`;
     try {
-      const text = await llmLimit(() => (provider === "openrouter" ? callOpenRouter(model, prompt) : callGemini(model, prompt)));
+      const text = await llmLimit(() => {
+        // Parallel calls queue here; if another call marked this model busy while we waited,
+        // skip straight to the next model instead of hitting the rate limit again.
+        const laterFresh = order.slice(idx + 1).some((a) => !badKey.has(a.provider) && !isBusy(`${a.provider}:${a.model}`));
+        if (isBusy(tag) && laterFresh) return Promise.resolve(SKIP);
+        return provider === "openrouter" ? callOpenRouter(model, prompt) : callGemini(model, prompt);
+      });
+      if (text === SKIP) continue;
       if (!text) throw new ServiceError(svc(provider), "other", "empty response");
+      if (process.env.LLM_DEBUG) console.log(`[llm] raw from ${tag}: ${text.slice(0, 1500)}`);
       let out: T;
       try {
         out = parseJSON<T>(text);
@@ -187,6 +196,9 @@ export async function generateJSON<T>(prompt: string): Promise<T> {
 }
 
 const svc = (p: Provider): Service => (p === "openrouter" ? "OpenRouter" : "Gemini");
+
+/** Marker returned instead of calling a model that became busy while the call was queued. */
+const SKIP = "\u0000skip";
 
 /** Prefer auth > credits > rate > busy > other, so the user sees the actionable problem. */
 function pickError(errors: ServiceError[]): ServiceError {

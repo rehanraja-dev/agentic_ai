@@ -4,7 +4,9 @@ import { useMemo, useRef, useState } from "react";
 import { CATEGORIES, OPP_TYPES, type Category, type Opportunity, type OppType, type PageStatus, type RadarEvent, type SourceReport, type StepId, type Understanding } from "@/lib/types";
 import OpportunityCard from "./OpportunityCard";
 import SourcesPanel from "./SourcesPanel";
-import { TYPE_STYLES, daysUntil } from "./ui";
+import { TYPE_STYLES, daysUntil, todayIST } from "./ui";
+import { useSaved, SAVE_STATUSES, oppKey, type SaveStatus } from "./useSaved";
+import { whatsappForList } from "./actions";
 
 const STEPS: { id: StepId; label: string }[] = [
   { id: "understand", label: "Understanding you" },
@@ -57,6 +59,10 @@ export default function RadarApp() {
   const [understanding, setUnderstanding] = useState<Understanding | null>(null);
   const [pages, setPages] = useState<Record<string, { label: string; status: PageStatus; found?: number }>>({});
   const [results, setResults] = useState<Opportunity[] | null>(null);
+  const [partial, setPartial] = useState<Opportunity[]>([]); // streamed before final ranking
+  const [view, setView] = useState<"results" | "saved">("results");
+  const [savedFilter, setSavedFilter] = useState<SaveStatus | "All">("All");
+  const saved = useSaved();
   const [dropped, setDropped] = useState(0);
   const [sources, setSources] = useState<SourceReport[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +90,11 @@ export default function RadarApp() {
       case "sources":
         setSources(e.data);
         break;
+      case "partial":
+        setPartial((prev) => [...prev, ...e.data]);
+        break;
       case "results":
+        setPartial([]);
         setResults(e.data);
         setDropped(e.dropped);
         setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 100);
@@ -108,6 +118,8 @@ export default function RadarApp() {
     setUnderstanding(null);
     setPages({});
     setResults(null);
+    setPartial([]);
+    setView("results");
     setSources(null);
     setError(null);
     setTypeFilter([]);
@@ -165,12 +177,55 @@ export default function RadarApp() {
   }, [results, typeFilter, closingSoon, sort]);
 
   const typesPresent = useMemo(() => OPP_TYPES.filter((t) => results?.some((o) => o.type === t)), [results]);
+
+  // Early matches while the search is still running: dedupe, best fit first.
+  const early = useMemo(() => {
+    const byKey = new Map<string, Opportunity>();
+    for (const o of partial) if (!byKey.has(oppKey(o))) byKey.set(oppKey(o), o);
+    return [...byKey.values()].sort((a, b) => b.fit_score - a.fit_score);
+  }, [partial]);
+
+  // My list: newest first, expired items last.
+  const savedList = useMemo(() => {
+    // Only touch the clock when there is something to sort (prerender has an empty list).
+    if (saved.list.length === 0) return [];
+    const today = todayIST();
+    return saved.list
+      .filter((s) => savedFilter === "All" || s.status === savedFilter)
+      .sort((a, b) => {
+        const ea = a.opp.deadline_iso && a.opp.deadline_iso < today ? 1 : 0;
+        const eb = b.opp.deadline_iso && b.opp.deadline_iso < today ? 1 : 0;
+        return ea - eb || b.savedAt.localeCompare(a.savedAt);
+      });
+  }, [saved.list, savedFilter]);
+
+  const card = (o: Opportunity) => (
+    <OpportunityCard key={o.id + oppKey(o)} o={o} savedStatus={saved.statusOf(o)} onToggleSave={saved.toggle} onStatus={saved.setStatus} />
+  );
   const pageEntries = Object.entries(pages);
 
   return (
     <main className="mx-auto w-full max-w-6xl px-4 pb-24 sm:px-6">
+      {/* Top bar */}
+      <nav className="flex justify-end pt-4">
+        <button
+          type="button"
+          onClick={() => {
+            setView("saved");
+            setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+          }}
+          className="flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-indigo-300 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+        >
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z" strokeLinejoin="round" />
+          </svg>
+          My list
+          <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-xs text-white">{saved.list.length}</span>
+        </button>
+      </nav>
+
       {/* Hero */}
-      <section className="pt-12 pb-8 text-center sm:pt-16">
+      <section className="pt-6 pb-8 text-center sm:pt-10">
         <div className="mx-auto mb-4 inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 dark:border-indigo-900 dark:bg-indigo-500/10 dark:text-indigo-300">
           <span className="relative flex h-2 w-2">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-75" />
@@ -319,9 +374,87 @@ export default function RadarApp() {
         </section>
       )}
 
+      <div ref={resultsRef} className="scroll-mt-6" />
+
+      {/* Tabs */}
+      {(results || early.length > 0 || view === "saved") && (
+        <div className="mt-10 flex gap-1 rounded-2xl bg-slate-100 p-1 dark:bg-slate-800/60">
+          {(
+            [
+              ["results", results ? `Results (${results.length})` : running ? "Results (searching…)" : "Results"],
+              ["saved", `My list (${saved.list.length})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setView(id)}
+              className={`flex-1 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                view === id ? "bg-white text-indigo-700 shadow-sm dark:bg-slate-900 dark:text-indigo-300" : "text-slate-500 hover:text-slate-700 dark:text-slate-400"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Early matches, streamed while pages are still being read */}
+      {view === "results" && !results && early.length > 0 && (
+        <section className="mt-6">
+          <div className="mb-4 flex items-center gap-2">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-indigo-500" />
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {early.length} early {early.length === 1 ? "match" : "matches"}
+            </h2>
+            <span className="text-sm text-slate-500">still reading pages, final ranking soon</span>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{early.map(card)}</div>
+        </section>
+      )}
+
+      {/* My list */}
+      {view === "saved" && (
+        <section className="mt-6">
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-2xl font-bold text-slate-900 dark:text-white">My list</h2>
+              <p className="text-sm text-slate-500">Saved in this browser only. No account needed.</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(["All", ...SAVE_STATUSES] as const).map((s) => {
+                const n = s === "All" ? saved.list.length : saved.list.filter((x) => x.status === s).length;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setSavedFilter(s)}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                      savedFilter === s ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                    }`}
+                  >
+                    {s} {n > 0 && <span className="opacity-70">{n}</span>}
+                  </button>
+                );
+              })}
+              {savedList.length > 0 && (
+                <ShareListButton href={whatsappForList(savedList.map((s) => s.opp), "My shortlisted opportunities")} />
+              )}
+            </div>
+          </div>
+          {saved.list.length === 0 ? (
+            <EmptyState text="Nothing saved yet. Tap the bookmark on any card to keep it here and track where you applied." />
+          ) : savedList.length === 0 ? (
+            <EmptyState text={`No items marked “${savedFilter}”.`} />
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{savedList.map((s) => card(s.opp))}</div>
+          )}
+        </section>
+      )}
+
       {/* Results */}
-      {results && (
-        <section ref={resultsRef} className="mt-10 scroll-mt-6">
+      {view === "results" && results && (
+        <section className="mt-6">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
@@ -353,6 +486,7 @@ export default function RadarApp() {
                   <option value="match">Best match</option>
                   <option value="deadline">Deadline</option>
                 </select>
+                {visible.length > 0 && <ShareListButton href={whatsappForList(visible, `Open opportunities: ${lookingFor}`.slice(0, 120))} />}
               </div>
             )}
           </div>
@@ -362,11 +496,7 @@ export default function RadarApp() {
           ) : visible.length === 0 ? (
             <EmptyState text="No results match these filters. Clear a filter to see more." />
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {visible.map((o) => (
-                <OpportunityCard key={o.id} o={o} />
-              ))}
-            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{visible.map(card)}</div>
           )}
         </section>
       )}
@@ -391,6 +521,22 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
     >
       {children}
     </button>
+  );
+}
+
+function ShareListButton({ href }: { href: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1 text-xs font-semibold text-white transition hover:bg-emerald-700"
+    >
+      <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden>
+        <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2z" />
+      </svg>
+      Share list
+    </a>
   );
 }
 

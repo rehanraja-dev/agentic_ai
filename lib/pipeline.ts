@@ -58,8 +58,10 @@ export async function runRadar(req: RadarRequest, emit: (e: RadarEvent) => void)
   const internshalaKeywordUrls: string[] = [];
   if (selected.some((s) => s.domain === "internshala.com")) {
     for (const kw of u.keywords.slice(0, 2)) {
-      const slug = slugify(kw);
-      if (slug) internshalaKeywordUrls.push(`https://internshala.com/internships/${slug}-internship/`);
+      // "AI internship" -> "ai" so the URL is ai-internship, not ai-internship-internship.
+      const slug = slugify(kw.replace(/\b(internships?|interns?)\b/gi, ""));
+      const url = `https://internshala.com/internships/${slug}-internship/`;
+      if (slug && !internshalaKeywordUrls.includes(url)) internshalaKeywordUrls.push(url);
     }
   }
   const allListing = [...listingUrls, ...internshalaKeywordUrls];
@@ -140,6 +142,7 @@ export async function runRadar(req: RadarRequest, emit: (e: RadarEvent) => void)
     (o): o is Extract<FetchOutcome, { ok: true }> => o.ok && o.page.text.length >= MIN_EXTRACT_CHARS,
   );
   const foundByUrl = new Map<string, number>();
+  let partialSeq = 0;
   const all: Opportunity[] = [];
   await Promise.all(
     pages.map(async ({ page }) => {
@@ -159,6 +162,9 @@ export async function runRadar(req: RadarRequest, emit: (e: RadarEvent) => void)
         foundByUrl.set(page.url, items.length);
         all.push(...items);
         emit({ type: "page", url: page.url, label: shortLabel(page.url), status: "matched", found: items.length });
+        // Stream this page's live (not expired) items so cards appear before the final ranking.
+        const live = items.filter((o) => !o.deadline_iso || o.deadline_iso >= today).map((o) => ({ ...o, id: `p${++partialSeq}` }));
+        if (live.length) emit({ type: "partial", data: live });
       } catch (err) {
         if (isFatal(err)) throw err;
         log(`extract failed for ${page.url}:`, (err as Error).message);
